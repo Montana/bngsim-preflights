@@ -157,6 +157,15 @@ Tried on the commits the reviews flagged and on the fixes: it warns on #1751's f
 
 The other two findings could not be checked reliably, so they are in the `MANUAL` list. #1753's copy of the schedule shift used other names and operators (`shifted.t_start = times_in.t_start - origin` against `elapsed.t_start -= o`), and a version that renames identifiers also flagged #1751's fix, whose sibling call sites look alike on purpose. #1758's sympy parse ran inside a callable the loop was handed, which a line-based check cannot follow.
 
+### From #1829's nine review rounds
+
+| Check | Status | What it catches | Lesson |
+|---|---|---|---|
+| no issue number in a message | FAIL | a string literal the branch adds under `python/bngsim/` that cites an issue or pull request (`#1829`, `GH-12`, `issue 111`, `.../pull/2`), read as bngsim's `test_messages_carry_no_issue_references` reads it: not a docstring, not a C comment of generated code, and only what the branch adds over the merge base | #1829 put "(issue #1829)" in a SED-ML note; the targeted test files passed, and only the full suite, two commits later, failed it |
+| runs reported are of HEAD's code | FAIL / WARN | a line of the description that reports a run (passed, failed, suite) and names a commit of the branch whose code differs from HEAD's (prose and changelog aside); bngsim-docker's `testing <sha>` lines in `--evidence` the same way; WARN where a line reports a count of passed tests and names no branch commit. A commit of main's history ("merged with main `6cfd40b2`") is not the run's own | #1829's code changed in each of nine review rounds, and four full-suite runs went stale before they ended |
+
+The writer-corpus check, "a writer change is checked on a corpus", now has a tool to answer it: [`writer_ab.py`](#writer_abpy).
+
 ## What it cannot judge
 
 A clean run is not a review. The gate ends with a `MANUAL` list of what no script can decide, each to be answered in the description:
@@ -199,6 +208,33 @@ python floor_for_branch.py --main-count 20506  # the floor line, with main's cou
 ```
 
 Since [#1762](https://github.com/lanl/bngsim/pull/1762) holds each test file to main's own count, pull requests no longer edit `ci/test_floors.env`, so the floor arithmetic is history. The `--legs` report is still useful: it says, for each path-filtered workflow, whether the branch triggers it and how many of the branch's new test files it runs. [#1764](https://github.com/lanl/bngsim/issues/1764) proposes the same warning in CI itself.
+
+## `writer_ab.py`
+
+A writer's output on a corpus, main against the branch: how many files are identical, and which differ. Its log, passed with `--evidence`, answers the gate's "a writer change is checked on a corpus".
+
+```bash
+# main's bngsim: its Python files at the merge base, with the branch's compiled core and libraries copied in
+git -C ~/work/bngsim-N archive origin/main python/bngsim | tar -x -C ~/work/ab-N/main
+cp -R ~/work/bngsim-N/.venv/lib/python3.*/site-packages/bngsim/{_bngsim_core*.so,.dylibs} ~/work/ab-N/main/python/bngsim/
+
+~/work/bngsim-N/.venv/bin/python writer_ab.py dump --kind protocol --repo ~/work/bngsim-N --package ~/work/ab-N/main/python --out main.json
+~/work/bngsim-N/.venv/bin/python writer_ab.py dump --kind protocol --repo ~/work/bngsim-N --out branch.json
+python writer_ab.py compare main.json branch.json --log ~/work/ab-N/writer_ab.log
+```
+
+```
+corpus: 984 files, 984 identical, 0 differ
+  main: bngsim 0.18.0 from .../ab-N/main/python/bngsim (source 57c898ae13cba47f)
+  branch: bngsim 0.18.0 from .../bngsim-N/python/bngsim (source ab7c784995c9c900)
+  bngl: 978 identical, 0 differ
+  network_actions: 978 identical, 0 differ
+  sedml: 851 identical, 0 differ
+```
+
+Kinds: `protocol` (every tracked `.bngl` with actions: written back, as SED-ML, and as its network's actions block), `sbml` (every SBML file under `--corpus`, through `sbml_to_net` and `sbml_to_bngl`), and `call` (`--call MODULE:FUNCTION` on each file under `--corpus`). A refusal is recorded by its error's type, so a new one shows as a difference.
+
+`--package DIR` reads bngsim from a directory: an editable install's import hook outranks `PYTHONPATH`, so `PYTHONPATH` alone reads the branch twice. #1829's first run did that, and said 984 of 984 identical about the branch against itself. Each dump records which bngsim it read (where, its version, a digest of its source), and `compare` refuses two dumps of one source, or a dump with no record (a failed dump leaves the last good one in place). A negative control: a `write_bngl_protocol` that adds one character to its output shows as 978 of 984 files differing.
 
 ## `mutate.py`
 

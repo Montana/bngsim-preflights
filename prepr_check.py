@@ -1316,7 +1316,8 @@ def check_writer_corpus(b: Branch, evidence: list[Path] | None):
         return
     record("WARN", "a writer change is checked on a corpus",
            f"{', '.join(Path(w).name for w in writers)} changed and no evidence log counts identical "
-           "files over a corpus: write a corpus with main and with this branch and compare them",
+           "files over a corpus: write a corpus with main and with this branch and compare them "
+           "(writer_ab.py dump ... --package MAIN, dump, compare --log, then --evidence the log)",
            "#1791 (521 files rewritten for nothing)")
 
 
@@ -1859,6 +1860,158 @@ def check_message_remedies(b: Branch):
            "an expression of the parameter, a renamed or scaled input)")
 
 
+# The pattern bngsim's test_messages_carry_no_issue_references reads: "#1846",
+# "GH-1846", "issue 111", "PR 12", ".../issues/1846", "-issue-111".
+_ISSUE_REF = re.compile(
+    r"(?<!&)#\d+\b"
+    r"|\bGH-\d+\b"
+    r"|\b(?:issues?|PRs?|pull requests?)\s+#?\d+\b"
+    r"|/(?:issues|pull)/\d+"
+    r"|\bissue-\d+\b",
+    re.IGNORECASE,
+)
+
+
+def _message_issue_refs(text: str) -> list[str]:
+    """Each issue reference in a string literal of *text* that is not a
+    docstring, as bngsim's test reads them: not in a C comment of generated
+    code, nor on a ``#`` comment line of a generated file."""
+    import ast
+
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    bare = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+    out = []
+    in_c = False
+    nodes = sorted((n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                    and id(n) not in bare), key=lambda n: (n.lineno, n.col_offset))
+    for node in nodes:
+        s, state, pos, spans = node.value, in_c, 0, []
+        while True:
+            mark = s.find("*/" if state else "/*", pos)
+            spans.append((pos, len(s) if mark == -1 else mark, state))
+            if mark == -1:
+                break
+            pos, state = mark + 2, not state
+        in_c = state
+        for m in _ISSUE_REF.finditer(s):
+            at = m.start()
+            if any(lo <= at <= hi and inside for lo, hi, inside in spans):
+                continue
+            if s[s.rfind("\n", 0, at) + 1 : at].lstrip().startswith("#"):
+                continue
+            out.append(f"{m.group(0)} in {s.strip()[:70]!r}")
+    return out
+
+
+def check_message_issue_refs(b: Branch):
+    """No issue number in a message the branch adds (#1829).
+
+    bngsim's test_messages_carry_no_issue_references fails a run-time string,
+    an error, warning or note, that cites an issue or pull request: the text
+    has to say what happened, not where it was discussed. #1829's rewording of
+    a SED-ML note put "(issue #1829)" in one; the targeted test files passed,
+    and only the full suite, two commits later, found it. Read here as that
+    test reads it, for the references the branch adds over the merge base."""
+    from collections import Counter
+
+    name = "no issue number in a message"
+    paths = sorted({f for f in b.files if f.startswith("python/bngsim/") and f.endswith(".py")})
+    hits = []
+    for path in paths:
+        full = b.repo / path
+        if not full.is_file():
+            continue
+        now = Counter(_message_issue_refs(full.read_text(encoding="utf-8", errors="replace")))
+        was_text = sh(["git", "show", f"{b.merge_base}:{path}"], b.repo).stdout
+        was = Counter(_message_issue_refs(was_text)) if was_text else Counter()
+        hits += [f"{path}: {ref}" for ref in (now - was).elements()]
+    if not hits:
+        record("PASS", name, "no added string literal cites an issue")
+        return
+    record("FAIL", name, f"{len(hits)}: " + "; ".join(hits[:3]) + (f"; and {len(hits) - 3} more" if len(hits) > 3 else ""),
+           "test_messages_carry_no_issue_references: issue numbers go in comments and docstrings (#1829)")
+
+
+# A line of the body that reports a run of the tests, and the commits it names.
+_RUN_LINE = re.compile(r"\b(?:passed|failed|suite)\b", re.I)
+_SHA = re.compile(r"(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])")
+_DOCKER_TESTED = re.compile(r"^testing ([0-9a-f]{7,40})\b", re.M)
+
+
+def _branch_commit(b: Branch, sha: str) -> str | None:
+    """The full sha of *sha* where it is a commit of the branch (not of main's
+    history up to the merge base), else None."""
+    full = sh(["git", "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], b.repo).stdout.strip()
+    if not full:
+        return None
+    if sh(["git", "merge-base", "--is-ancestor", full, b.merge_base], b.repo).returncode == 0:
+        return None
+    return full
+
+
+def _code_differs(b: Branch, full: str) -> list[str]:
+    """The files besides prose whose content differs between *full* and HEAD."""
+    out = sh(["git", "diff", "--name-only", full, "HEAD", "--", ".", ":(exclude)*.md", ":(exclude)changelog.d/*"],
+             b.repo).stdout
+    return [ln for ln in out.splitlines() if ln.strip()]
+
+
+def check_runs_cite_head(b: Branch, body: str, evidence: list[Path] | None):
+    """Each test run the body reports was run on the code it ships (#1829).
+
+    #1829 went through nine review rounds, each changing the code, and four full
+    suite runs went stale before they ended; only care kept a number from one of
+    them out of the description. A line of the body that reports a run (passed,
+    failed, suite) names the commit it ran on, and that commit's code is HEAD's;
+    bngsim-docker's logs in the evidence ("testing <sha> merged with ...") are
+    read the same way. A commit of main's history (the merge base, a main sha a
+    run was merged with) is not the branch's, and is passed over."""
+    name = "runs reported are of HEAD's code"
+    stale, unnamed, named = [], [], 0
+    for ln in (body or "").splitlines():
+        if not _RUN_LINE.search(ln):
+            continue
+        mine = [(s, _branch_commit(b, s)) for s in _SHA.findall(ln)]
+        mine = [(s, f) for s, f in mine if f]
+        if not mine:
+            if re.search(r"\b\d[\d,]*\s+passed\b", ln, re.I):
+                unnamed.append(ln.strip()[:80])
+            continue
+        for s, full in mine:
+            named += 1
+            diff = _code_differs(b, full)
+            if diff:
+                stale.append(f"body cites {s}, whose code differs from HEAD in {len(diff)} file(s) ({diff[0]})")
+    for d in evidence or []:
+        for f in (d.rglob("*") if d.is_dir() else [d]):
+            if not (f.is_file() and f.suffix in (".log", ".txt", ".output")):
+                continue
+            try:
+                text = f.read_text(errors="replace")
+            except OSError:
+                continue
+            for s in _DOCKER_TESTED.findall(text):
+                full = _branch_commit(b, s)
+                if full:
+                    named += 1
+                    diff = _code_differs(b, full)
+                    if diff:
+                        stale.append(f"{f.name} tested {s}, whose code differs from HEAD in {len(diff)} file(s)")
+    if stale:
+        record("FAIL", name, "; ".join(stale[:3]) + (f"; and {len(stale) - 3} more" if len(stale) > 3 else ""),
+               "rerun on HEAD, or cite the commit the numbers are of (#1829: four suite runs went stale)")
+    elif unnamed:
+        record("WARN", name, f"{len(unnamed)} line(s) report a run and name no branch commit: {unnamed[0]!r}",
+               "name the commit each run was on, so the gate can check it is HEAD's code (#1829)")
+    elif named:
+        record("PASS", name, f"{named} run(s) name a commit whose code is HEAD's")
+    else:
+        record("SKIP", name, "no run reported")
+
+
 MANUAL = [
     ("Siblings", "every engine/route/loader that reads the same thing: run, run_batch, parameter_scan, bifurcate, steady_state(_batch), sensitivities, clones, continued runs, SSA/PSA/NFsim/RuleMonkey/JAX, codegen cc/MIR — each fixed, tested or 'unaffected because'"),
     ("Cost at scale", "paired interleaved timing vs main on the issue's model AND a large one (and a pathological one: cycles, deep nesting, 2,000 rows/stops); gate new walks on a cheap predicate"),
@@ -1969,6 +2122,7 @@ def main():
     check_py310(b)
     check_engine_math(b)
     check_message_remedies(b)
+    check_message_issue_refs(b)
     check_negative_only_tests(b)
     check_test_bngpath(b)
     check_docs_claims(b, a.issue)
@@ -1979,6 +2133,7 @@ def main():
     check_vendored(b, python)
     if body:
         check_review_covers_head(b, body)
+        check_runs_cite_head(b, body, a.evidence)
     check_clean_tree(b)
     if a.main_tree:
         mt = a.main_tree.resolve()
