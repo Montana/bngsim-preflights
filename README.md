@@ -84,7 +84,7 @@ Every check exists because the gap it looks for reached a pull request. Some wer
 |---|---|---|
 | New tests fail on main | A test that passes with or without the fix, and so proves nothing. Each new file is copied into a built main's own tree, run, and removed, so its data and helper imports resolve as they will there | Run from a scratch folder instead, a count overstated how many tests failed on main ([#1712](https://github.com/lanl/bngsim/issues/1712)) |
 | CI legs | `mir.yml` and the Windows workflows run fixed test lists on fixed paths, so a new test file can run on none of them | [#1629](https://github.com/lanl/bngsim/pull/1629) review; a draft for #1756 that misjudged which legs fire |
-| Linux run covers the touched tests | A Docker Linux run whose hand-picked test list leaves out a file that exercises the change. Reads `docker/run_linux.sh` from the evidence | [#1636](https://github.com/lanl/bngsim/issues/1636): the feature's own test file was left out, and failed only in the full suite |
+| Linux run covers the touched tests | A Docker Linux run whose hand-picked test list leaves out a file that exercises the change. Reads `docker/run_linux.sh`, or the `junit.xml` a bngsim-docker run writes (the files that ran), from the evidence | [#1636](https://github.com/lanl/bngsim/issues/1636): the feature's own test file was left out, and failed only in the full suite |
 | New-test hygiene | A `subprocess` call with no timeout, which can hang a CI leg; an Antimony-only fixture; a literal `/dev/null` in C++ | Review findings |
 | Built from this tree | A compiled core older than the C++ in the tree, so the tests ran the wrong code | Results from a stale build |
 
@@ -189,7 +189,7 @@ And some checks are heuristics. "Linux run covers the touched tests" matches fun
 |---|---|
 | `--issue N` | The issue the branch fixes |
 | `--body FILE` / `--title TEXT` | The drafted pull-request description and title |
-| `--evidence DIR` | A directory of this change's logs: mutants, Docker, suite, timing. Repeatable. The worktree's own `*.log` files are always read |
+| `--evidence DIR ...` | Directories or logs of this change's results: mutants, Docker, suite, timing. Several after one flag, or the flag repeated. The worktree's own `*.log` files are always read |
 | `--main-tree DIR` | A built checkout of main, or, for a stacked branch, of the head of the pull request underneath; its `.venv` runs the new tests |
 | `--base REF` | What the branch's diff is read against (default `origin/main`); for a stacked branch, the head underneath |
 | `--main-pkg DIR --boot DIR` | The older route: main's package directory, and the directory with the `sitecustomize` that points pytest's workers at it (or set `$BNGSIM_AB_BOOT`) |

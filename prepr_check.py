@@ -1689,14 +1689,21 @@ def check_linux_list(b: Branch, evidence: list[Path]):
     adds, and warns about each the run's list leaves out."""
     scripts = [p for e in evidence for p in ([e] if e.is_file() else sorted(e.rglob("run_linux.sh")))
                if p.name == "run_linux.sh"]
-    if not scripts:
-        record("SKIP", "Linux run covers the touched tests", "no docker/run_linux.sh in the evidence")
+    # bngsim-docker's `test` writes junit.xml beside its logs: the files that ran,
+    # whatever selected them.
+    junits = [p for e in evidence for p in ([e] if e.is_file() else sorted(e.rglob("junit.xml")))
+              if p.name == "junit.xml"]
+    if not scripts and not junits:
+        record("SKIP", "Linux run covers the touched tests",
+               "no docker/run_linux.sh or bngsim-docker junit.xml in the evidence")
         return
     text = "\n".join(p.read_text(errors="replace") for p in scripts)
-    if re.search(r"pytest[^\n]*\spython/tests(?:/)?(?:\s|$)", text):
+    if scripts and re.search(r"pytest[^\n]*\spython/tests(?:/)?(?:\s|$)", text):
         record("PASS", "Linux run covers the touched tests", "it runs the whole of python/tests")
         return
     listed = set(re.findall(r"python/tests/(test_[\w]+\.py)", text))
+    for j in junits:
+        listed |= {f"{m}.py" for m in re.findall(r"python\.tests\.(test_\w+)", j.read_text(errors="replace"))}
     lib = [f for f in b.files if f.startswith(("python/bngsim/", "src/", "include/")) or f.startswith("ci/")]
     # Names from the library's diff only: a helper a test file defines says nothing
     # about what the fix changed.
@@ -2050,7 +2057,7 @@ def main():
     ap.add_argument("--thread-read", action="store_true", help="the comments since the last push have been read")
     ap.add_argument("--floor", action="store_true", help="work out the floor line from main's CI count (gh, a minute)")
     ap.add_argument("--python", default=None, help="the interpreter with this tree's bngsim (default: .venv/bin/python)")
-    ap.add_argument("--evidence", type=Path, action="append", help="a dir or log with this PR's results (mutants, Docker, suite); repeatable. The worktree's own *.log files are always read")
+    ap.add_argument("--evidence", type=Path, action="extend", nargs="+", help="dirs or logs with this PR's results (mutants, Docker, suite): several after one flag, or the flag repeated. The worktree's own *.log files are always read")
     ap.add_argument("--main-tree", type=Path, help="a built checkout of main (its .venv is used) to run the new tests on")
     ap.add_argument("--comment", type=Path, help="lint a drafted PR comment and exit")
     ap.add_argument("--full", action="store_true", help="also run pre-commit --all-files and sphinx -W (slow)")

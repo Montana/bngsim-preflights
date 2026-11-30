@@ -216,6 +216,40 @@ def test_a_linux_run_of_the_whole_suite_passes(make_branch, tmp_path):
     assert status == "PASS" and "whole of python/tests" in detail
 
 
+
+def _docker_junit(out, *modules):
+    """bngsim-docker's junit.xml for a run of *modules*, in its own spellings: a
+    case under its module's class, and a module reported by name alone."""
+    out.mkdir(parents=True, exist_ok=True)
+    cases = "".join(
+        f'<testcase classname="python.tests.{m}" name="test_a" time="0.1"/>'
+        f'<testcase classname="" name="python.tests.{m}" time="0.0"/>'
+        for m in modules
+    )
+    (out / "junit.xml").write_text(f'<testsuites><testsuite name="pytest">{cases}</testsuite></testsuites>')
+
+
+def test_a_bngsim_docker_run_with_the_touched_tests_passes(make_branch, tmp_path):
+    b = make_branch(HILL_BASE, HILL_HEAD)
+    _docker_junit(tmp_path / "suite", "test_hill_guard_for_every_h", "test_net_hill_below_one")
+    pc.check_linux_list(b, [tmp_path / "suite"])
+    assert result("Linux run covers the touched tests")[0] == "PASS"
+
+
+def test_a_bngsim_docker_run_that_leaves_out_a_touched_test_warns(make_branch, tmp_path):
+    b = make_branch(HILL_BASE, HILL_HEAD)
+    _docker_junit(tmp_path / "suite", "test_hill_guard_for_every_h")
+    pc.check_linux_list(b, [tmp_path / "suite" / "junit.xml"])
+    status, detail = result("Linux run covers the touched tests")
+    assert status == "WARN" and "test_net_hill_below_one.py" in detail
+
+
+def test_no_linux_run_in_the_evidence_skips(make_branch, tmp_path):
+    b = make_branch(HILL_BASE, HILL_HEAD)
+    (tmp_path / "ab").mkdir()
+    pc.check_linux_list(b, [tmp_path / "ab"])
+    assert result("Linux run covers the touched tests")[0] == "SKIP"
+
 # --- the stamp ------------------------------------------------------------------------
 
 
