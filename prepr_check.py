@@ -540,14 +540,42 @@ def check_scratch_names(b: Branch):
     record("FAIL" if bad else "PASS", "no stdlib-named scripts", ", ".join(bad) or "none", "scratch-script-names")
 
 
-def check_bngpath():
+# PyBioNetGen ships BioNetGen once per platform, beside each other.
+_BNG_DIRS = {"Darwin": "bng-mac", "Linux": "bng-linux", "Windows": "bng-win"}
+
+
+def find_bngpath(repo: Path, system: str | None = None) -> Path | None:
+    """This platform's BioNetGen in the tree's .venv (PyBioNetGen's bionetgen
+    package), the directory holding BNG2.pl, or None."""
+    want = _BNG_DIRS.get(system or platform.system())
+    if want is None:
+        return None
+    for pattern in (f".venv/lib/python*/site-packages/bionetgen/{want}/BNG2.pl",
+                    f".venv/Lib/site-packages/bionetgen/{want}/BNG2.pl"):
+        for hit in sorted(repo.glob(pattern)):
+            return hit.parent.resolve()
+    return None
+
+
+def check_bngpath(repo: Path | None = None, system: str | None = None):
+    """BNGPATH is absolute, holds BNG2.pl, and is this platform's BioNetGen; where it
+    is not, say the export line for the one in the tree's .venv."""
+    name, why = "absolute BNGPATH", "absolute-bngpath-for-suite"
+    system = system or platform.system()
+    found = find_bngpath(repo, system) if repo else None
+    fix = f"export BNGPATH={found}" if found else "point BNGPATH at the directory holding BNG2.pl"
     v = os.environ.get("BNGPATH")
     if v is None:
-        record("WARN", "absolute BNGPATH", "BNGPATH unset: ~45 BNG2 tests will skip", "absolute-bngpath-for-suite")
+        record("WARN", name, f"BNGPATH unset: ~45 BNG2 tests will skip; {fix}", why)
     elif not os.path.isabs(v):
-        record("FAIL", "absolute BNGPATH", f"{v} is relative: ~27 tests that chdir fail", "absolute-bngpath-for-suite")
+        record("FAIL", name, f"{v} is relative: ~27 tests that chdir fail; {fix}", why)
+    elif not Path(v, "BNG2.pl").is_file():
+        record("FAIL", name, f"{v} holds no BNG2.pl; {fix}", why)
+    elif (other := next((d for s, d in _BNG_DIRS.items() if s != system and d in Path(v).parts), None)):
+        # A Windows build on a Mac fails the BNG2 tests rather than skipping them.
+        record("FAIL", name, f"{v} is BioNetGen's {other} build, not {_BNG_DIRS.get(system, system)}'s; {fix}", why)
     else:
-        record("PASS", "absolute BNGPATH", v)
+        record("PASS", name, v)
 
 
 def check_clang_format_tests(b: Branch):
@@ -1677,6 +1705,56 @@ _NAME_STOP = frozenset(
 )
 
 
+def _new_test_files(b: Branch) -> list[str]:
+    """The test files the branch adds (python/tests/test_*.py), by name."""
+    return [Path(f).name for f in b.files if re.match(r"python/tests/test_\w+\.py$", f)
+            and not (b.repo.joinpath(f).is_file() and sh(["git", "cat-file", "-e", f"{b.merge_base}:{f}"], b.repo).returncode == 0)]
+
+
+def touched_tests(b: Branch) -> dict[str, str]:
+    """The existing test files that exercise what the branch changed, each with why
+    (#1636): those that name a function or class the library diff touches, and
+    those whose name shares a topic word with a test file the branch adds."""
+    lib = [f for f in b.files if f.startswith(("python/bngsim/", "src/", "include/")) or f.startswith("ci/")]
+    # Names from the library's diff only: a helper a test file defines says nothing
+    # about what the fix changed.
+    lib_diff = "".join(
+        chunk for chunk in re.split(r"(?=^diff --git )", b.diff, flags=re.M)
+        if re.match(r"diff --git a/(python/bngsim/|src/|include/|ci/)", chunk)
+    )
+    names: set[str] = set()
+    for m in re.finditer(r"^@@[^@]*@@\s*(?:async\s+)?(?:def|class)\s+(\w+)", lib_diff, re.M):
+        names.add(m.group(1))
+    for m in re.finditer(r"^[+-]\s*(?:async\s+)?(?:def|class)\s+(\w+)", lib_diff, re.M):
+        names.add(m.group(1))
+    names = {n for n in names if len(n.strip("_")) >= 6 and not n.startswith("test_")}
+    wanted: dict[str, str] = {}
+    if lib and names:
+        for n in sorted(names):
+            r = sh(["git", "grep", "-l", "-w", n, "--", "python/tests/test_*.py"], b.repo)
+            hits = [Path(x).name for x in r.stdout.split()]
+            if 0 < len(hits) <= 40:  # a name in more files than that is too common to steer by
+                for h in hits:
+                    wanted.setdefault(h, f"names {n}")
+    new_tests = _new_test_files(b)
+    words = {w for t in new_tests for w in t[5:-3].split("_") if len(w) >= 4 and w not in _NAME_STOP}
+    for t in sh(["git", "ls-files", "python/tests/test_*.py"], b.repo).stdout.split():
+        name = Path(t).name
+        shared = words & set(name[5:-3].split("_"))
+        if shared and name not in new_tests:
+            wanted.setdefault(name, f"shares '{sorted(shared)[0]}' with a new test file")
+    return wanted
+
+
+def list_touched_tests(b: Branch) -> list[str]:
+    """The files a Linux run should cover, one path each: the test files the branch
+    adds or changes, then the ones touched_tests finds. For bngsim-docker's
+    ``test --tests-from``."""
+    own = [f for f in b.files if re.match(r"python/tests/test_\w+\.py$", f) and b.repo.joinpath(f).is_file()]
+    found = [f"python/tests/{n}" for n in sorted(touched_tests(b))]
+    return list(dict.fromkeys(own + found))
+
+
 def check_linux_list(b: Branch, evidence: list[Path]):
     """The Docker Linux run covers the test files that exercise what the branch changed (#1636).
 
@@ -1704,35 +1782,7 @@ def check_linux_list(b: Branch, evidence: list[Path]):
     listed = set(re.findall(r"python/tests/(test_[\w]+\.py)", text))
     for j in junits:
         listed |= {f"{m}.py" for m in re.findall(r"python\.tests\.(test_\w+)", j.read_text(errors="replace"))}
-    lib = [f for f in b.files if f.startswith(("python/bngsim/", "src/", "include/")) or f.startswith("ci/")]
-    # Names from the library's diff only: a helper a test file defines says nothing
-    # about what the fix changed.
-    lib_diff = "".join(
-        chunk for chunk in re.split(r"(?=^diff --git )", b.diff, flags=re.M)
-        if re.match(r"diff --git a/(python/bngsim/|src/|include/|ci/)", chunk)
-    )
-    names: set[str] = set()
-    for m in re.finditer(r"^@@[^@]*@@\s*(?:async\s+)?(?:def|class)\s+(\w+)", lib_diff, re.M):
-        names.add(m.group(1))
-    for m in re.finditer(r"^[+-]\s*(?:async\s+)?(?:def|class)\s+(\w+)", lib_diff, re.M):
-        names.add(m.group(1))
-    names = {n for n in names if len(n.strip("_")) >= 6 and not n.startswith("test_")}
-    wanted: dict[str, str] = {}
-    if lib and names:
-        for n in sorted(names):
-            r = sh(["git", "grep", "-l", "-w", n, "--", "python/tests/test_*.py"], b.repo)
-            hits = [Path(x).name for x in r.stdout.split()]
-            if 0 < len(hits) <= 40:  # a name in more files than that is too common to steer by
-                for h in hits:
-                    wanted.setdefault(h, f"names {n}")
-    new_tests = [Path(f).name for f in b.files if re.match(r"python/tests/test_\w+\.py$", f)
-                 and not (b.repo.joinpath(f).is_file() and sh(["git", "cat-file", "-e", f"{b.merge_base}:{f}"], b.repo).returncode == 0)]
-    words = {w for t in new_tests for w in t[5:-3].split("_") if len(w) >= 4 and w not in _NAME_STOP}
-    for t in sh(["git", "ls-files", "python/tests/test_*.py"], b.repo).stdout.split():
-        name = Path(t).name
-        shared = words & set(name[5:-3].split("_"))
-        if shared and name not in new_tests:
-            wanted.setdefault(name, f"shares '{sorted(shared)[0]}' with a new test file")
+    wanted = touched_tests(b)
     missing = {k: v for k, v in wanted.items() if k not in listed}
     if not missing:
         record("PASS", "Linux run covers the touched tests",
@@ -2091,6 +2141,9 @@ def main():
     ap.add_argument("--evidence", type=Path, action="extend", nargs="+", help="dirs or logs with this PR's results (mutants, Docker, suite): several after one flag, or the flag repeated. The worktree's own *.log files are always read")
     ap.add_argument("--main-tree", type=Path, help="a built checkout of main (its .venv is used) to run the new tests on")
     ap.add_argument("--comment", type=Path, help="lint a drafted PR comment and exit")
+    ap.add_argument("--list-touched-tests", action="store_true",
+                    help="print the test files the branch adds, changes or touches, one a line, and exit "
+                         "(for bngsim-docker's test --tests-from)")
     ap.add_argument("--full", action="store_true", help="also run pre-commit --all-files and sphinx -W (slow)")
     ap.add_argument("--docs-python", help="an interpreter with docs/requirements-ci.txt, for --full's sphinx -W")
     ap.add_argument("--merged", action="store_true",
@@ -2111,6 +2164,9 @@ def main():
         record("WARN", "worktree outside /tmp", f"{repo} is under /tmp, which is reaped overnight", "tmp-is-reaped")
     sh(["git", "fetch", "-q", "origin"], repo, timeout=120)
     b = Branch(repo, a.base)
+    if a.list_touched_tests:
+        print("\n".join(list_touched_tests(b)))
+        return 0
     body = a.body.read_text() if a.body else None
     python = a.python or str(repo / ".venv/bin/python")
     if a.check_stamp:
@@ -2136,7 +2192,7 @@ def main():
     check_skips(b, python)
     check_strict_xfail(b, a.issue)
     check_scratch_names(b)
-    check_bngpath()
+    check_bngpath(b.repo)
     check_clang_format_tests(b)
     if not a.no_gh:
         check_inflight(b)

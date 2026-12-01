@@ -155,20 +155,21 @@ def _parse(target: str, repo: str | None) -> tuple[str, str, str | None]:
     raise SystemExit("give a run URL, or a run id with --repo OWNER/NAME")
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("target", help="a run or job URL, or a run id")
-    ap.add_argument("--repo", default="lanl/bngsim")
-    ap.add_argument("--job", help="one job id only")
-    ap.add_argument("--json", action="store_true", help="print the verdicts as JSON")
-    a = ap.parse_args(argv)
-    repo, run_id, job_id = _parse(a.target, a.repo)
-    job_id = a.job or job_id
-    run = json.loads(_gh(f"repos/{repo}/actions/runs/{run_id}") or "{}")
-    if not run:
-        print(f"run {run_id} not found in {repo}", file=sys.stderr)
-        return 2
-    jobs = json.loads(_gh(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100") or "{}").get("jobs", [])
+def _parse_pr(target: str, repo: str | None, pr: bool) -> tuple[str, str] | None:
+    """(repo, number) where *target* is a pull request: its URL, or a number with --pr."""
+    m = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)", target)
+    if m:
+        return m.group(1), m.group(2)
+    if pr:
+        if target.isdigit() and repo:
+            return repo, target
+        raise SystemExit("--pr takes a pull request number (with --repo OWNER/NAME) or its URL")
+    return None
+
+
+def _triage_run(repo: str, run: dict, job_id: str | None) -> list[Verdict]:
+    """The verdict of each job of *run* that did not succeed (or of *job_id* alone)."""
+    jobs = json.loads(_gh(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100") or "{}").get("jobs", [])
     later = json.loads(_gh(f"repos/{repo}/actions/workflows/{run.get('workflow_id')}/runs?"
                            f"branch={run.get('head_branch')}&per_page=20") or "{}").get("workflow_runs", [])
     newer = sorted((r for r in later if r.get("created_at", "") > run.get("created_at", "")),
@@ -181,15 +182,56 @@ def main(argv: list[str] | None = None) -> int:
             continue
         log = _gh(f"repos/{repo}/actions/jobs/{job['id']}/logs") if job.get("runner_name") else None
         verdicts.append(classify(job, log, newer))
+    return verdicts
+
+
+def _print_run(run: dict, verdicts: list[Verdict]) -> None:
+    print(f"{run.get('name')} · {run.get('display_title', '')[:70]} · {run.get('head_sha', '')[:8]} "
+          f"· {run.get('conclusion') or run.get('status')}")
+    for v in verdicts:
+        print(f"  {v.kind:15s} {v.job}: {v.detail}")
+        for e in v.evidence[:5]:
+            print(f"  {'':15s}   {e}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("target", help="a run or job URL, a run id, or a pull request URL")
+    ap.add_argument("--repo", default="lanl/bngsim")
+    ap.add_argument("--job", help="one job id only")
+    ap.add_argument("--pr", action="store_true",
+                    help="the target is a pull request number: triage every run of its head commit")
+    ap.add_argument("--json", action="store_true", help="print the verdicts as JSON")
+    a = ap.parse_args(argv)
+    pull = _parse_pr(a.target, a.repo, a.pr)
+    if pull:
+        repo, number = pull
+        head = json.loads(_gh(f"repos/{repo}/pulls/{number}") or "{}").get("head", {}).get("sha")
+        if not head:
+            print(f"pull request {number} not found in {repo}", file=sys.stderr)
+            return 2
+        runs = json.loads(_gh(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100") or "{}").get(
+            "workflow_runs", [])
+        pending = [r for r in runs if r.get("status") != "completed"]
+        red = [r for r in runs if r.get("status") == "completed"
+               and r.get("conclusion") not in ("success", "skipped", "neutral")]
+        triaged = [(r, _triage_run(repo, r, None)) for r in red]
+    else:
+        repo, run_id, job_id = _parse(a.target, a.repo)
+        run = json.loads(_gh(f"repos/{repo}/actions/runs/{run_id}") or "{}")
+        if not run:
+            print(f"run {run_id} not found in {repo}", file=sys.stderr)
+            return 2
+        pending, triaged = [], [(run, _triage_run(repo, run, a.job or job_id))]
+    verdicts = [v for _, vs in triaged for v in vs]
     if a.json:
         print(json.dumps([v.__dict__ | {"about_the_change": v.about_the_change} for v in verdicts], indent=1))
     else:
-        print(f"{run.get('name')} · {run.get('display_title', '')[:70]} · {run.get('head_sha', '')[:8]} "
-              f"· {run.get('conclusion') or run.get('status')}")
-        for v in verdicts:
-            print(f"  {v.kind:15s} {v.job}: {v.detail}")
-            for e in v.evidence[:5]:
-                print(f"  {'':15s}   {e}")
+        if pull:
+            running = f", {len(pending)} still running" if pending else ""
+            print(f"pull request {pull[1]} · head {head[:8]} · {len(runs)} run(s), {len(red)} not green{running}")
+        for run, vs in triaged:
+            _print_run(run, vs)
         print(summary(verdicts))
     return 1 if any(v.about_the_change for v in verdicts) else 0
 

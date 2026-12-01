@@ -198,6 +198,7 @@ And some checks are heuristics. "Linux run covers the touched tests" matches fun
 | `--pr N`, `--thread-read` | The open pull request this branch updates, and that its new comments have been read |
 | `--check-stamp` | Only compare against the last passing run's stamp |
 | `--comment FILE` | Lint a drafted pull-request comment, and exit |
+| `--list-touched-tests` | Print the test files the branch adds or changes, then the ones the change touches (the list the Linux check asks for), one a line, and exit. For bngsim-docker: `prepr_check.py --list-touched-tests > touched.txt`, then `bngsim_docker.py test --tests-from touched.txt` |
 | `--no-gh` | Skip the checks that ask GitHub |
 
 ## `floor_for_branch.py`
@@ -363,11 +364,13 @@ That is main. With #1809 and #1815 it is 2 expressions, both a product of two 17
 
 ## `ci_triage.py`
 
-Why did a CI run go red: the change, or the infrastructure? Give it a run or job URL:
+Why did a CI run go red: the change, or the infrastructure? Give it a run or job URL, or a pull request (every run of its head commit that is not green):
 
 ```bash
 python ci_triage.py https://github.com/lanl/bngsim/actions/runs/44360516767
 python ci_triage.py 44360516767 --job 135000275395 --repo lanl/bngsim
+python ci_triage.py https://github.com/lanl/bngsim/pull/2118
+python ci_triage.py --pr 2118 --repo lanl/bngsim
 ```
 
 ```
@@ -410,5 +413,5 @@ The tests build small git repositories and projects in temporary directories. Do
 
 - Python 3.10 or later, `git`, and the [`gh`](https://cli.github.com/) CLI for the checks that read GitHub.
 - For the test checks, an interpreter with bngsim installed: the worktree's own `.venv` by default, or `--python`.
-- For checks that run BNG2.pl, `BNGPATH` set to an absolute path. A relative one breaks the BioNetGen tests that change directory.
+- For checks that run BNG2.pl, `BNGPATH` set to an absolute path, this platform's BioNetGen (`bng-mac`, `bng-linux` or `bng-win`). A relative one breaks the BioNetGen tests that change directory, and another platform's build fails them. Where it is unset or wrong, the gate prints the `export BNGPATH=…` line for the one in the tree's `.venv`.
 - For `linux_check.py`, Docker and the `bngsim-linux-amd64:latest` image, built from [bngsim-docker](https://github.com/Montana/bngsim-docker).

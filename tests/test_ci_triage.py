@@ -139,3 +139,63 @@ def test_main_reads_a_run_url_and_exits_by_verdict(monkeypatch, capsys):
     assert ct.main(["https://github.com/lanl/bngsim/actions/runs/5"]) == 0
     out = capsys.readouterr().out
     assert "never started" in out and "wheels · ubuntu" not in out and "not the change" in out
+
+
+def _pr_pages(runs):
+    pages = {"repos/lanl/bngsim/pulls/2118": {"head": {"sha": "a8f726c8aaaa"}},
+             "repos/lanl/bngsim/actions/runs?head_sha=a8f726c8aaaa&per_page=100": {"workflow_runs": runs}}
+    for r in runs:
+        pages[f"repos/lanl/bngsim/actions/workflows/{r['workflow_id']}/runs?branch=fix&per_page=20"] = {
+            "workflow_runs": []}
+    return pages
+
+
+def _run(i, conclusion, status="completed"):
+    return {"id": i, "name": f"wf{i}", "display_title": "fix", "head_sha": "a8f726c8aaaa", "status": status,
+            "conclusion": conclusion, "workflow_id": 100 + i, "head_branch": "fix", "created_at": T0}
+
+
+def test_a_pull_request_s_red_runs_are_each_triaged(monkeypatch, capsys):
+    # #2118's shape: one run with a macOS shard that never got a runner, the rest green.
+    runs = [_run(1, "success"), _run(2, "failure"), _run(3, None, status="in_progress")]
+    pages = _pr_pages(runs)
+    pages["repos/lanl/bngsim/actions/runs/2/jobs?per_page=100"] = {"jobs": [
+        job(id=20, name="suite · ubuntu", conclusion="success"),
+        job(id=21, name="suite · macos-15 · 1/2", runner_name="", steps=[], conclusion="cancelled")]}
+    monkeypatch.setattr(ct, "_gh", lambda path: json.dumps(pages[path]) if path in pages else None)
+    assert ct.main(["--pr", "2118"]) == 0
+    out = capsys.readouterr().out
+    assert "3 run(s), 1 not green, 1 still running" in out
+    assert "never started" in out and "macos-15 · 1/2" in out and "wf1" not in out
+    assert "not the change" in out
+
+
+def test_a_pull_request_url_needs_no_flag(monkeypatch, capsys):
+    pages = _pr_pages([_run(1, "success")])
+    monkeypatch.setattr(ct, "_gh", lambda path: json.dumps(pages[path]) if path in pages else None)
+    assert ct.main(["https://github.com/lanl/bngsim/pull/2118"]) == 0
+    out = capsys.readouterr().out
+    assert "1 run(s), 0 not green" in out and "every job succeeded" in out
+
+
+def test_a_pull_request_s_test_failure_exits_1(monkeypatch, capsys):
+    pages = _pr_pages([_run(2, "failure")])
+    pages["repos/lanl/bngsim/actions/runs/2/jobs?per_page=100"] = {"jobs": [
+        job(id=21, name="suite · ubuntu", conclusion="failure",
+            steps=[{"name": "Run tests", "conclusion": "failure"}])]}
+    pages["repos/lanl/bngsim/actions/jobs/21/logs"] = "FAILED python/tests/test_x.py::test_y - assert 1 == 2\n"
+    monkeypatch.setattr(ct, "_gh", lambda path: pages[path] if isinstance(pages.get(path), str)
+                        else json.dumps(pages[path]) if path in pages else None)
+    assert ct.main(["--pr", "2118"]) == 1
+    assert "test_x.py::test_y" in capsys.readouterr().out
+
+
+def test_an_unknown_pull_request_is_said(monkeypatch, capsys):
+    monkeypatch.setattr(ct, "_gh", lambda path: None)
+    assert ct.main(["--pr", "9"]) == 2
+    assert "pull request 9 not found" in capsys.readouterr().err
+
+
+def test_pr_takes_a_number_or_a_url():
+    with pytest.raises(SystemExit, match="--pr takes"):
+        ct.main(["--pr", "abc"])
