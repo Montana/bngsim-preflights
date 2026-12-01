@@ -1959,11 +1959,37 @@ def _branch_commit(b: Branch, sha: str) -> str | None:
     return full
 
 
+def _python_tokens(text: str) -> list[tuple[int, str]] | None:
+    """*text*'s tokens without its comments and comment-only lines, or None where
+    it does not tokenize. Logical line ends and indentation stay, and so do
+    docstrings and every other string: docs and doctests read them."""
+    try:
+        return [(t.type, t.string) for t in tokenize.generate_tokens(io.StringIO(text).readline)
+                if t.type not in (tokenize.COMMENT, tokenize.NL)]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
+
+
+def _only_comments_differ(b: Branch, full: str, path: str) -> bool:
+    """*path* is a Python file whose code is the same at *full* and HEAD: only its
+    ``#`` comments or blank lines changed (#2077: a comment-only amend made two
+    16-minute suite runs stale). A file added, removed or not tokenizing differs."""
+    if not path.endswith(".py"):
+        return False
+    old = sh(["git", "show", f"{full}:{path}"], b.repo)
+    new = sh(["git", "show", f"HEAD:{path}"], b.repo)
+    if old.returncode or new.returncode:
+        return False
+    a, c = _python_tokens(old.stdout), _python_tokens(new.stdout)
+    return a is not None and a == c
+
+
 def _code_differs(b: Branch, full: str) -> list[str]:
-    """The files besides prose whose content differs between *full* and HEAD."""
+    """The files besides prose whose code differs between *full* and HEAD: a Python
+    file whose only changes are comments is not one."""
     out = sh(["git", "diff", "--name-only", full, "HEAD", "--", ".", ":(exclude)*.md", ":(exclude)changelog.d/*"],
              b.repo).stdout
-    return [ln for ln in out.splitlines() if ln.strip()]
+    return [ln for ln in out.splitlines() if ln.strip() and not _only_comments_differ(b, full, ln.strip())]
 
 
 def check_runs_cite_head(b: Branch, body: str, evidence: list[Path] | None):
@@ -1978,8 +2004,13 @@ def check_runs_cite_head(b: Branch, body: str, evidence: list[Path] | None):
     run was merged with) is not the branch's, and is passed over."""
     name = "runs reported are of HEAD's code"
     stale, unnamed, named = [], [], 0
+    section = ""
     for ln in (body or "").splitlines():
-        if not _RUN_LINE.search(ln):
+        if ln.startswith("## "):
+            section = ln[3:].strip().lower()
+        # ## Review names the commit a review read, not one a run was on (#2077:
+        # "a mutant ... passed it" beside a review's sha read as a stale run).
+        if section == "review" or not _RUN_LINE.search(ln):
             continue
         mine = [(s, _branch_commit(b, s)) for s in _SHA.findall(ln)]
         mine = [(s, f) for s, f in mine if f]
