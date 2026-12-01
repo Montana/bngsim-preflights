@@ -8,7 +8,7 @@ bngsim's maintainers re-run every claim a pull request makes. When they find a p
 
 | Script | What it does |
 |---|---|
-| [`prepr_check.py`](prepr_check.py) | The pre-PR gate: 37 checks of a branch, its tests, its evidence and its pull-request description. |
+| [`prepr_check.py`](prepr_check.py) | The pre-PR gate: 60 checks of a branch, its tests, its evidence and its pull-request description. |
 | [`floor_for_branch.py`](floor_for_branch.py) | Reports which path-filtered CI workflows run a branch's new test files, and works out the old `PYTEST_COLLECTED_FLOOR` line. The sketch behind [#1757](https://github.com/lanl/bngsim/issues/1757). |
 
 Both are single files, standard library only. Run them from the root of a bngsim worktree.
