@@ -77,6 +77,14 @@ Every check exists because the gap it looks for reached a pull request. Some wer
 | No fixed stack level | A warning raised with `stacklevel=2`, which points at bngsim's own code when called through another bngsim function | Review of several earlier pull requests |
 | New files tracked | A new file left untracked, so the hooks and the diff skip it | `pre-commit --all-files` reads tracked files only |
 | Overlapping pull requests | Open pull requests that edit the same files, whose merge order the description should state | Conflicts found only at merge |
+| Issue free and named alike | Someone else assigned to the issue or with a pull request for it, or a title, changelog fragment and description that disagree on which issues the branch clears (`--issue`) | Two pull requests for one issue |
+| No attribution | A tool's attribution line in a commit, the diff, the branch name or the description. **FAIL** | The author's rule for contributions |
+| No deleted files staged or committed | A deletion swept in from a working tree that holds local deletions, by `git add -A` or `commit -a`. **FAIL** | A pull request that pushed 104 unrelated deletions |
+| Tracked tree committed | A tracked file left modified and uncommitted, such as an interrupted mutant run's leftover, so what was tested is not what is pushed (WARN) | A mutant left in a file after a run was cut short |
+| No stdlib-named scripts | An untracked script named after a standard-library module (`bisect.py`, `random.py`), which Python imports in its place. **FAIL** | A scratch `bisect.py` that every Python process in the folder then ran |
+| Worktree outside /tmp | A worktree under `/tmp`, which the system clears overnight (WARN) | Worktrees and builds lost overnight |
+| Absolute BNGPATH | `BNGPATH` unset (the BNG2 tests skip), relative (the tests that change directory fail), holding no `BNG2.pl`, or another platform's BioNetGen (`bng-win` on a Mac fails the tests). Where it is wrong, it prints the `export BNGPATH=...` line for the one in the tree's `.venv` | A relative path read as flaky tests; a Windows build picked on a Mac |
+| clang-format tests/ | C++ under `tests/` that clang-format would change: the pre-commit hook skips that folder | [#1535](https://github.com/lanl/bngsim/pull/1535) |
 
 ### The tests
 
@@ -87,6 +95,11 @@ Every check exists because the gap it looks for reached a pull request. Some wer
 | Linux run covers the touched tests | A Docker Linux run whose hand-picked test list leaves out a file that exercises the change. Reads `docker/run_linux.sh`, or the `junit.xml` a bngsim-docker run writes (the files that ran), from the evidence | [#1636](https://github.com/lanl/bngsim/issues/1636): the feature's own test file was left out, and failed only in the full suite |
 | New-test hygiene | A `subprocess` call with no timeout, which can hang a CI leg; an Antimony-only fixture; a literal `/dev/null` in C++ | Review findings |
 | Built from this tree | A compiled core older than the C++ in the tree, so the tests ran the wrong code | Results from a stale build |
+| New tests fail before this change | The build the new tests are run on to see them fail (`--main-tree`): for a branch stacked on another open pull request, a build of that pull request's head, not main's, or a test can fail for what the one underneath fixes. **FAIL**; and that main's build is current main (WARN) | A fix credited to the wrong one of two stacked pull requests |
+| No stale xfail for the issue | A strict `xfail` that cites the issue the branch fixes: once the fix lands it passes, and a strict xfail that passes fails the suite (`--issue`). **FAIL** | [#841](https://github.com/lanl/bngsim/issues/841), [#1350](https://github.com/lanl/bngsim/issues/1350) |
+| Collected count in bounds | The number of tests collected against `ci/test_floors.env`'s floor and its slack: under the floor fails CI, and far above it means the floor is stale (`--count`) | [#1539](https://github.com/lanl/bngsim/pull/1539) went red on it |
+| Collected floor arithmetic | What the floor line should read: main's CI count, plus the branch's new tests, less 10 (`--floor`) | [#1721](https://github.com/lanl/bngsim/pull/1721) conflicted twice in a day on that line, each bump worked out by hand |
+| Message remedies run as written | An added message that hands the user code to run, listed to be run as written, on the plain case and on a derived one (an initial condition that is an expression of the parameter) (WARN) | [#1723](https://github.com/lanl/bngsim/pull/1723): a suggested `set_concentration` call set the wrong value where the initial condition was `2*A0` |
 
 ### The description
 
@@ -99,6 +112,9 @@ Every check exists because the gap it looks for reached a pull request. Some wer
 | Evidence newer than the code | A suite, mutant or Linux log older than the last edit to what it tested | Results quoted from before a late edit |
 | Cites the current main | A commit cited as "main" that main has since moved past | Rebases after the evidence was gathered |
 | Claims to recount | Words like *every*, *all*, *never*, *identical*, listed for a manual recount | False or stale claims |
+| Scope claims backed by a run | A sentence that says what a change reaches, or that it matches main ("only a continued trajectory", "runs wherever it ran on main"), with no run named beside it (WARN) | Four reviews in one day each found one |
+| PR body format | No `Fixes #N`, no `## The diff (abridged)` with diff blocks, no numbered `## How this was checked`, no Linux or Docker step, no mutant step; emoji, callouts other than `[!IMPORTANT]`, or math-mode colour labels. **FAIL** | The form the maintainers asked for |
+| Body names overlaps and uncovered legs | An open pull request on the same files that the description does not name, or a CI leg that does not run the new tests (MIR, Windows) left unsaid. **FAIL** | Merge order found only at merge |
 
 ### Once the pull request is open, and the slow ones
 
