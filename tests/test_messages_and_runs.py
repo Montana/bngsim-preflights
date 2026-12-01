@@ -112,3 +112,64 @@ def test_a_body_with_no_run_is_skipped(make_branch):
     b, _ = _two_commits(make_branch)
     pc.check_runs_cite_head(b, "Fixes #1. A description with no numbers.", None)
     assert result("runs reported are of HEAD's code")[0] == "SKIP"
+
+
+def _then(b, files: dict[str, str], message: str = "more"):
+    write(b.repo, files)
+    git(b.repo, "add", "-A")
+    git(b.repo, "commit", "-q", "-m", message)
+    return pc.Branch(b.repo, "main")
+
+
+def test_a_comment_only_commit_after_the_run_passes(make_branch):
+    """#2077: an amend that changed only comments made two suite runs read as stale."""
+    b, _ = _two_commits(make_branch)
+    head = git(b.repo, "rev-parse", "--short", "HEAD").strip()
+    b = _then(b, {"python/bngsim/x.py": "# why a is 3\na = 3  # the value\n\n"})
+    pc.check_runs_cite_head(b, f"Full suite on `{head}`: 120 passed.", None)
+    assert result("runs reported are of HEAD's code")[0] == "PASS"
+
+
+def test_a_docstring_change_after_the_run_fails(make_branch):
+    # Docs and doctests read a docstring: it is code here.
+    b = make_branch({"python/bngsim/x.py": "a = 1\n"},
+                    {"python/bngsim/x.py": 'def f():\n    """One."""\n'}, message="first")
+    first = git(b.repo, "rev-parse", "--short", "HEAD").strip()
+    b = _then(b, {"python/bngsim/x.py": 'def f():\n    """Two."""\n'})
+    pc.check_runs_cite_head(b, f"Full suite on `{first}`: 120 passed.", None)
+    assert result("runs reported are of HEAD's code")[0] == "FAIL"
+
+
+def test_a_comment_change_beside_a_code_change_fails(make_branch):
+    b, _ = _two_commits(make_branch)
+    head = git(b.repo, "rev-parse", "--short", "HEAD").strip()
+    b = _then(b, {"python/bngsim/x.py": "# why\na = 4\n"})
+    pc.check_runs_cite_head(b, f"Full suite on `{head}`: 120 passed.", None)
+    status, detail = result("runs reported are of HEAD's code")
+    assert status == "FAIL" and "x.py" in detail
+
+
+def test_a_comment_in_a_non_python_file_still_counts(make_branch):
+    # Only Python is read token by token; a C++ comment is a difference.
+    b, _ = _two_commits(make_branch)
+    head = git(b.repo, "rev-parse", "--short", "HEAD").strip()
+    b = _then(b, {"src/x.cpp": "// a note\nint a = 3;\n"})
+    pc.check_runs_cite_head(b, f"Full suite on `{head}`: 120 passed.", None)
+    assert result("runs reported are of HEAD's code")[0] == "FAIL"
+
+
+def test_a_review_s_commit_is_not_read_as_a_run(make_branch):
+    """#2077: a review round's sha beside 'a mutant ... passed it' read as a stale run."""
+    b, first = _two_commits(make_branch)
+    head = git(b.repo, "rev-parse", "--short", "HEAD").strip()
+    body = (f"## Review\n\nA round on `{first}`: a mutant wiring the row wrong passed the test; fixed.\n\n"
+            f"## How this was checked\n\n1. Full suite on `{head}`: 120 passed.\n")
+    pc.check_runs_cite_head(b, body, None)
+    assert result("runs reported are of HEAD's code")[0] == "PASS"
+
+
+def test_a_stale_run_after_the_review_section_still_fails(make_branch):
+    b, first = _two_commits(make_branch)
+    body = (f"## Review\n\nOne round.\n\n## Testing\n\nFull suite on `{first}`: 120 passed.\n")
+    pc.check_runs_cite_head(b, body, None)
+    assert result("runs reported are of HEAD's code")[0] == "FAIL"
