@@ -196,6 +196,29 @@ def run(cmd: list[str], timeout: float, env: dict[str, str] | None = None) -> su
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
+_BUILT: list[int] = []  # the whole second the last build ended in
+
+
+def build_run(cmd: list[str], timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run a build in a later whole second than the last build ended in.
+
+    put() keeps a restored source newer than its mutant; a build's own outputs
+    need the same. The original rebuilt after a mutant's build, inside the second
+    that build wrote in, leaves outputs whose whole-second time and size can match
+    the mutant's (``a + b`` for ``a - b``). Python then trusts the ``.pyc`` it
+    compiled from the mutant's output, and a build tool that compares times may
+    keep it, so the next mutant is judged on the last one's bug. A build that
+    takes longer than a second costs nothing."""
+    if _BUILT:
+        wait = _BUILT[-1] + 1 - time.time()
+        if wait > 0:
+            time.sleep(wait)
+    try:
+        return run(cmd, timeout, env)
+    finally:
+        _BUILT[:] = [int(time.time())]
+
+
 class Stopped(BaseException):
     """SIGTERM or SIGHUP: the run is being ended from outside."""
 
@@ -220,7 +243,7 @@ def run_one(m: Mutant, build: list[str] | None, test: list[str], timeout: float)
     try:
         if build:
             try:
-                b = run(build, timeout, m.env)
+                b = build_run(build, timeout, m.env)
             except subprocess.TimeoutExpired:
                 return Outcome(m.name, "BUILD FAILED", f"timed out after {timeout:g} s")
             if b.returncode:
@@ -351,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
                     # of its own: its test would run what that mutant built.
                     # Three Python mutants after five C++ ones tested nothing.
                     try:
-                        ok = run(stale[0], a.timeout, stale[1]).returncode == 0
+                        ok = build_run(stale[0], a.timeout, stale[1]).returncode == 0
                     except subprocess.TimeoutExpired:
                         ok = False
                     if not ok:
@@ -390,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     if built:  # the last build was of a mutant: build the original again
         rebuild = next(m.build for m in mutants if m.build) if not build else build
         try:
-            ok = run(rebuild, a.timeout, next((m.env for m in mutants if m.env), None)).returncode == 0
+            ok = build_run(rebuild, a.timeout, next((m.env for m in mutants if m.env), None)).returncode == 0
         except subprocess.TimeoutExpired:
             ok = False
         print(f"original rebuilt: {'ok' if ok else 'FAILED, rebuild by hand'}")

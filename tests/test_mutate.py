@@ -323,3 +323,27 @@ def test_a_mutant_with_no_build_does_not_run_what_the_last_mutant_built(project)
     assert "M1 subtracts: KILLED" in log(project)
     assert "M2 a comment: SURVIVED" in log(project)
     assert (project / "built.py").read_text() == CALC
+
+
+def test_the_original_rebuilt_in_the_mutant_build_s_second_is_not_run_as_the_mutant(project):
+    # The race behind a CI failure of the test above: M1's build writes just
+    # after a second begins, its test is quick, and the original is rebuilt in
+    # that same second, the same size as the mutant's output. Python then trusts
+    # the .pyc compiled from M1's output, and M2 is judged on M1's bug. The build
+    # here waits for the boundary only for the mutant, so the race is certain.
+    import subprocess
+
+    (project / "test_calc.py").write_text(
+        "from built import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n")
+    build = [sys.executable, "-c",
+             "import shutil, time\n"
+             "if 'a - b' in open('calc.py').read():\n"
+             "    time.sleep(1 - time.time() % 1 + 0.02)\n"
+             "shutil.copy('calc.py', 'built.py')\n"]
+    subprocess.run(build, cwd=project, check=True, timeout=60)
+    m = write_mutants(project, [
+        {"name": "M1 subtracts", "file": "calc.py", "find": "a + b", "replace": "a - b", "build": build},
+        {"name": "M2 a comment", "file": "calc.py", "find": "# the sum", "replace": "# the total"},
+    ])
+    assert mutate.main([str(m)]) == 1
+    assert "M2 a comment: SURVIVED" in log(project)
