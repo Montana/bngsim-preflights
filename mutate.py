@@ -351,8 +351,25 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     back_up(files)
-    built = False
-    stale: tuple[list[str], dict[str, str] | None] | None = None  # a mutant's build is what is built
+    # The builds whose outputs are a mutant's, by command. Two builds make two
+    # outputs (a test program, an extension): each stays a mutant's until its
+    # own command is run again on the original.
+    stale: dict[tuple[str, ...], tuple[list[str], dict[str, str] | None]] = {}
+
+    def rebuild_stale(but: list[str] | None = None) -> bool:
+        """Build the original again with every stale build but *but* (which the
+        mutant about to run builds itself); whether each one worked."""
+        for key in [k for k in stale if but is None or k != tuple(but)]:
+            cmd, env = stale[key]
+            try:
+                ok = build_run(cmd, a.timeout, env).returncode == 0
+            except subprocess.TimeoutExpired:
+                ok = False
+            if not ok:
+                return False
+            del stale[key]
+        return True
+
     stopped = None
     handlers = {}
     for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
@@ -369,25 +386,18 @@ def main(argv: list[str] | None = None) -> int:
                 if m.name in skip:
                     continue
                 mbuild = m.build if m.build is not None else build
-                if stale and not mbuild:
-                    # The last build was of a mutant, and this one has no build
-                    # of its own: its test would run what that mutant built.
-                    # Three Python mutants after five C++ ones tested nothing.
-                    try:
-                        ok = build_run(stale[0], a.timeout, stale[1]).returncode == 0
-                    except subprocess.TimeoutExpired:
-                        ok = False
-                    if not ok:
-                        o = Outcome(m.name, "BUILD FAILED", "the original could not be built again")
-                        outcomes.append(o)
-                        log.write(o.line() + "\n")
-                        print(o.line(), flush=True)
-                        continue
-                    stale = None
+                # An earlier build was of a mutant, and this mutant does not
+                # run that build itself: its test would run what that mutant
+                # built. Three Python mutants after five C++ ones tested nothing.
+                if stale and not rebuild_stale(but=mbuild or None):
+                    o = Outcome(m.name, "BUILD FAILED", "the original could not be built again")
+                    outcomes.append(o)
+                    log.write(o.line() + "\n")
+                    print(o.line(), flush=True)
+                    continue
                 o = run_one(m, mbuild, m.test or test, a.timeout)
                 if mbuild:
-                    stale = (mbuild, m.env)
-                built = built or bool(mbuild)
+                    stale[tuple(mbuild)] = (mbuild, m.env)
                 outcomes.append(o)
                 log.write(o.line() + "\n")
                 log.flush()
@@ -408,14 +418,13 @@ def main(argv: list[str] | None = None) -> int:
             log.write(f"INTERRUPTED ({stopped}) after {ran} of {len(mutants)}: not a result\n")
         print(f"\nINTERRUPTED ({stopped}) after {ran} of {len(mutants)} mutants; "
               + ("NOT PUT BACK: " + ", ".join(moved) if moved else "every file put back, byte for byte")
-              + ("; the last build was of a mutant, rebuild the original" if built else ""))
+              + ("; the last build was of a mutant, rebuild the original" if stale else ""))
         return 130
-    if built:  # the last build was of a mutant: build the original again
-        rebuild = next(m.build for m in mutants if m.build) if not build else build
-        try:
-            ok = build_run(rebuild, a.timeout, next((m.env for m in mutants if m.env), None)).returncode == 0
-        except subprocess.TimeoutExpired:
-            ok = False
+    if stale:
+        # Every build whose output is still a mutant's, not the first one the
+        # file names: with a test program's build ahead of an extension's, the
+        # extension was left as its last mutant's under "original rebuilt: ok".
+        ok = rebuild_stale()
         print(f"original rebuilt: {'ok' if ok else 'FAILED, rebuild by hand'}")
     moved = [str(f) for f in files if digest(f) != before[f]]
     if moved:

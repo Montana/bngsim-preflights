@@ -347,3 +347,54 @@ def test_the_original_rebuilt_in_the_mutant_build_s_second_is_not_run_as_the_mut
     ])
     assert mutate.main([str(m)]) == 1
     assert "M2 a comment: SURVIVED" in log(project)
+
+
+def test_every_build_a_mutant_ran_is_built_again_on_the_original(project):
+    # Two builds make two outputs, as a C++ test program and an extension do.
+    # The run built the original again with the first build the file names
+    # only, so the second's output stayed its last mutant's under "original
+    # rebuilt: ok", and the tests run afterwards were of the mutant.
+    import subprocess
+
+    (project / "test_calc.py").write_text(
+        "from built import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n")
+    (project / "test_other.py").write_text(
+        "from other import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n")
+    build = [sys.executable, "-c", "import shutil; shutil.copy('calc.py', 'built.py')"]
+    other = [sys.executable, "-c", "import shutil; shutil.copy('calc.py', 'other.py')"]
+    for cmd in (build, other):
+        subprocess.run(cmd, cwd=project, check=True, timeout=60)
+    other_test = [*PYTEST[:-1], "test_other.py"]
+    m = write_mutants(project, [
+        {"name": "M1 subtracts", "file": "calc.py", "find": "a + b", "replace": "a - b", "build": build},
+        {"name": "M2 multiplies", "file": "calc.py", "find": "a + b", "replace": "a * b",
+         "build": other, "test": other_test},
+    ])
+    assert mutate.main([str(m)]) == 0
+    assert "M1 subtracts: KILLED" in log(project) and "M2 multiplies: KILLED" in log(project)
+    assert (project / "built.py").read_text() == CALC
+    assert (project / "other.py").read_text() == CALC
+
+
+def test_a_mutant_is_not_judged_on_another_build_s_mutant(project):
+    # M2 builds other.py and its test also reads built.py, which M1's build
+    # left as M1's: the original is built again there before M2 runs, or a
+    # comment's change is "killed" by M1's bug.
+    import subprocess
+
+    (project / "test_calc.py").write_text(
+        "from built import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n")
+    (project / "test_both.py").write_text(
+        "import built, other\n\n\ndef test_add():\n"
+        "    assert built.add(2, 3) == 5 and other.add(2, 3) == 5\n")
+    build = [sys.executable, "-c", "import shutil; shutil.copy('calc.py', 'built.py')"]
+    other = [sys.executable, "-c", "import shutil; shutil.copy('calc.py', 'other.py')"]
+    for cmd in (build, other):
+        subprocess.run(cmd, cwd=project, check=True, timeout=60)
+    m = write_mutants(project, [
+        {"name": "M1 subtracts", "file": "calc.py", "find": "a + b", "replace": "a - b", "build": build},
+        {"name": "M2 a comment", "file": "calc.py", "find": "# the sum", "replace": "# the total",
+         "build": other, "test": [*PYTEST[:-1], "test_both.py"]},
+    ])
+    assert mutate.main([str(m)]) == 1
+    assert "M2 a comment: SURVIVED" in log(project)
