@@ -1,6 +1,7 @@
 # bngsim-preflights
 
-<br><img width="1870" height="841" alt="BNGsim-PREflights simulation library banner" src="https://github.com/user-attachments/assets/763c5ba5-553c-4c34-b46f-f4be0dfbb627" /></br>
+<br><img width="920" height="250" alt="bngsim-preflights-card (2)" src="https://github.com/user-attachments/assets/73db79b3-f6f4-4663-99c8-170fc151924e" />
+</br>
 
 These are Pre-flight checks I've made for Los Alamos National Laboratories project: [lanl/bngsim](https://github.com/lanl/bngsim) pull requests.
 
