@@ -584,8 +584,31 @@ def check_clang_format_tests(b: Branch):
     if not cpp:
         record("SKIP", "clang-format tests/", "no C++ under tests/")
         return
-    r = sh(["clang-format", "--dry-run", "--Werror", *cpp], b.repo)
-    record("PASS" if r.returncode == 0 else "FAIL", "clang-format tests/", r.stderr.strip()[:200] or "clean", "#1535")
+    # Only the lines the branch added: tests/ is outside the hook, so a file
+    # there may hold lines main never formatted (213 in test_bngsim.cpp at
+    # 79ce9103), and a branch that adds a case is not the one to reformat them.
+    bad = []
+    for f in cpp:
+        lines = sorted(b.added_at.get(f, ()))
+        if f in b.untracked:  # not in the diff: all of it is the branch's
+            r = sh(["clang-format", "--dry-run", "--Werror", f], b.repo)
+            if r.returncode != 0:
+                bad.append(r.stderr.strip()[:200])
+            continue
+        if not lines:  # lines taken out, none added
+            continue
+        ranges, start, prev = [], lines[0], lines[0]
+        for n in lines[1:]:
+            if n != prev + 1:
+                ranges.append((start, prev))
+                start = n
+            prev = n
+        ranges.append((start, prev))
+        args = [f"--lines={a}:{z}" for a, z in ranges]
+        r = sh(["clang-format", "--dry-run", "--Werror", *args, f], b.repo)
+        if r.returncode != 0:
+            bad.append(r.stderr.strip()[:200])
+    record("FAIL" if bad else "PASS", "clang-format tests/", "; ".join(bad)[:300] or "added lines clean", "#1535")
 
 
 def check_inflight(b: Branch):
