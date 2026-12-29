@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -343,3 +345,50 @@ def test_a_ci_runners_own_home_is_a_placeholder(make_branch, monkeypatch):
     b = make_branch({}, {"docs.md": "CI checks out under /home/runner/work\n"})
     pc.check_private_paths(b, None)
     assert result("no private paths")[0] == "PASS"
+
+
+# --- 2026-12-29: an on/off comparison that could not fail; a speedup timed where it gains ---
+
+AGREE = (
+    "import numpy as np\n\n\n"
+    "def test_same(monkeypatch):\n"
+    "    a = run()\n"
+    "    monkeypatch.setattr(mod, 'fast', False)\n"
+    "    assert np.array_equal(a, run())\n"
+)
+
+
+def test_a_new_file_that_compares_on_with_off_is_listed(make_branch):
+    b = make_branch({}, {"python/tests/test_skip.py": AGREE})
+    assert pc.check_agreement_tests(b) == ["test_skip.py"]
+    status, detail = result("an on/off comparison")
+    assert status == "WARN" and "test_skip.py" in detail
+
+
+def test_a_comparison_added_to_an_old_file_or_with_no_switch_is_not(make_branch):
+    plain = "import numpy as np\n\n\ndef test_same():\n    assert np.array_equal(run(), [1.0])\n"
+    b = make_branch({"python/tests/test_old.py": "def test_x():\n    assert True\n"},
+                    {"python/tests/test_old.py": AGREE, "python/tests/test_plain.py": plain,
+                     "docs/notes.py": AGREE})
+    assert pc.check_agreement_tests(b) == []
+    assert result("an on/off comparison")[0] == "PASS"
+
+
+@pytest.mark.parametrize(("body", "want"), [
+    ("p21 runs 14% faster.", "WARN"),
+    ("A 2x speedup on the issue's model.", "WARN"),
+    ("p21 runs 14% faster. In 500 run_until legs: 0.97.", "PASS"),
+    ("14% faster; a model's first run pays 0.4 ms once.", "PASS"),
+    ("The event now fires.", "PASS"),
+    (None, "PASS"),
+])
+def test_a_speedup_wants_a_timing_where_it_cannot_pay(make_branch, body, want):
+    b = make_branch({"src/x.cpp": "int a;\n"}, {"src/x.cpp": "int a, b;\n"})
+    pc.check_speedup_where_it_cannot_pay(b, body)
+    assert result("a speedup is timed")[0] == want
+
+
+def test_a_speedup_claimed_for_a_change_outside_the_engine_is_not_asked(make_branch):
+    b = make_branch({"docs/x.md": "a\n"}, {"docs/x.md": "b\n"})
+    pc.check_speedup_where_it_cannot_pay(b, "The docs build is 2x faster.")
+    assert result("a speedup is timed")[0] == "PASS"

@@ -398,3 +398,65 @@ def test_a_mutant_is_not_judged_on_another_build_s_mutant(project):
     ])
     assert mutate.main([str(m)]) == 1
     assert "M2 a comment: SURVIVED" in log(project)
+
+
+# --- a compiled source needs a build; --check ------------------------------------
+
+
+def test_a_compiled_source_with_no_build_is_not_applied(project):
+    (project / "calc.cpp").write_text("int add(int a, int b) { return a + b; }\n")
+    m = write_mutants(project, [{"name": "C1 subtracts", "file": "calc.cpp", "find": "a + b", "replace": "a - b"}])
+    assert mutate.main([str(m), "--allow-dirty"]) == 1
+    assert "C1 subtracts: NOT APPLIED" in log(project)
+    assert "no `build`" in log(project)
+    assert (project / "calc.cpp").read_text() == "int add(int a, int b) { return a + b; }\n"
+
+
+@pytest.mark.parametrize("where", ["file", "mutant"])
+def test_a_build_makes_a_compiled_mutant_run(project, where):
+    (project / "calc.cpp").write_text("// a + b\n")
+    build = [sys.executable, "-c", "pass"]
+    mutant = {"name": "C1", "file": "calc.cpp", "find": "a + b", "replace": "a - b"}
+    top = {"build": build} if where == "file" else {}
+    if where == "mutant":
+        mutant["build"] = build
+    m = write_mutants(project, [mutant], **top)
+    mutate.main([str(m), "--allow-dirty"])
+    assert "C1: SURVIVED" in log(project)  # it ran: no test reads calc.cpp
+
+
+@pytest.mark.parametrize("where", ["file", "mutant"])
+def test_a_test_command_that_compiles_the_source_says_so(project, where):
+    (project / "calc.hpp").write_text("// a + b\n")
+    mutant = {"name": "C1", "file": "calc.hpp", "find": "a + b", "replace": "a - b"}
+    top = {"compiled": False} if where == "file" else {}
+    if where == "mutant":
+        mutant["compiled"] = False
+    m = write_mutants(project, [mutant], **top)
+    mutate.main([str(m), "--allow-dirty"])
+    assert "C1: SURVIVED" in log(project)
+
+
+def test_check_reports_what_would_not_apply_and_runs_nothing(project, capsys):
+    (project / "calc.cpp").write_text("// a + b\n")
+    m = write_mutants(project, [
+        {"name": "M1 fine", "file": "calc.py", "find": "a + b", "replace": "a - b"},
+        {"name": "M2 wrapped by a formatter", "file": "calc.py", "find": "return a +\n    b", "replace": "0"},
+        {"name": "C1 no build", "file": "calc.cpp", "find": "a + b", "replace": "a - b"},
+    ])
+    assert mutate.main([str(m), "--check"]) == 1
+    out = capsys.readouterr().out
+    assert "M2 wrapped by a formatter: NOT APPLIED" in out
+    assert "C1 no build: NOT APPLIED" in out
+    assert "M1 fine" not in out
+    assert "1 of 3 mutants apply" in out
+    assert not (project / "mutants.log").exists()
+    assert not (project / ".mutate-backup").exists()
+    assert (project / "calc.py").read_text() == CALC
+
+
+def test_check_passes_a_list_that_applies(project, capsys):
+    m = write_mutants(project, [{"name": "M1", "file": "calc.py", "find": "a + b", "replace": "a - b"}])
+    assert mutate.main([str(m), "--check"]) == 0
+    assert "1 of 1 mutants apply; nothing was run" in capsys.readouterr().out
+    assert (project / "calc.py").read_text() == CALC

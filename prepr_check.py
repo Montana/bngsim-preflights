@@ -990,6 +990,57 @@ def check_new_test_hygiene(b: Branch):
            "lessons from #1720, #1680")
 
 
+# ─── 2026-12-29: a comparison that could not fail, a speedup timed only where it gains ───
+
+# A test that switches a path off and on...
+_SWITCH = re.compile(r"monkeypatch\.(?:setattr|setenv|delenv)\(|os\.environ\[|mock\.patch")
+# ...and asserts the two runs agree.
+_AGREE = re.compile(r"\b(?:array_equal|assert_array_equal|assert_allclose|assert_equal|allclose)\(")
+
+
+def check_agreement_tests(b: Branch):
+    """A new test file that runs the change switched on and off and asserts the
+    two agree. Where the new path never engages, the two runs are one run and
+    the test passes whatever the change does (lanl/bngsim#2369: the models fired
+    too rarely for the skip to be taken, and 465 comparisons compared main with
+    main). Listed for a look: some assertion must show the new path ran."""
+    hits = []
+    for change in b.changes:
+        path = change[-1]
+        if not (change[0].startswith("A") and path.startswith("python/tests/") and path.endswith(".py")):
+            continue
+        text = (b.repo / path).read_text(errors="replace") if (b.repo / path).is_file() else ""
+        if _SWITCH.search(text) and _AGREE.search(text):
+            hits.append(Path(path).name)
+    record("WARN" if hits else "PASS", "an on/off comparison shows the new path ran",
+           ("; ".join(hits) + ": compares a run with a path switched off; name the assertion that fails "
+            "where the new path is never taken (a counter, a list of what it took, a spy)") if hits else "none",
+           "lanl/bngsim#2369: equal trajectories from a path that never engaged")
+    return hits
+
+
+_SPEEDUP = re.compile(r"\bfaster\b|\bspeed-?up\b|\d\s*(?:x|×)\s+(?:as fast|faster)|\bquicker\b", re.I)
+# Words of a timing made where the change has nothing to gain.
+_NO_GAIN = re.compile(r"does not pay|no gain|without (?:a|the|any) gain|nothing to gain|\bslower\b|\bworst\b"
+                      r"|\bsparse\b|\blegs?\b|\bbatch\b|first run|one-off|set-?up cost|\bregress", re.I)
+
+
+def check_speedup_where_it_cannot_pay(b: Branch, body: str | None):
+    """A description that claims a speedup and times only the model that gains.
+    The cost of a faster path is paid where it is not taken: short legs, a
+    batch's rows, a model's first run, a sparse case (lanl/bngsim#2369: 14%
+    faster on the issue's model, 1.8x slower in 500 run_until legs, found by
+    review)."""
+    engine = [p for p in b.files if p.startswith(("src/", "include/", "python/bngsim/"))]
+    claims = bool(body) and bool(_SPEEDUP.search(body)) and bool(engine)
+    missing = claims and not _NO_GAIN.search(body)
+    record("WARN" if missing else "PASS", "a speedup is timed where it cannot pay",
+           ("the description says faster and names no timing of a case without the gain: short legs, "
+            "batch rows, a first run, a sparse model") if missing
+           else ("a case without the gain is named" if claims else "no speedup claimed"),
+           "lanl/bngsim#2369: timed on the model that gains only")
+
+
 # ─── the 2026-11-15 review's lessons (all 18 open PRs, 161 findings) ─────────
 
 
@@ -2235,6 +2286,8 @@ def main():
         if a.evidence:
             check_evidence(body, a.evidence + sorted(repo.glob("*.log")))
     check_new_test_hygiene(b)
+    check_agreement_tests(b)
+    check_speedup_where_it_cannot_pay(b, body)
     check_untouched_readers(b)
     check_py310(b)
     check_engine_math(b)

@@ -4,6 +4,7 @@ test fails each time.
 
     python mutate.py mutants.json            # run every mutant, log to mutants.log
     python mutate.py mutants.json --only M3  # one of them
+    python mutate.py mutants.json --check    # would every mutant apply? nothing is run
     python mutate.py --restore               # put back files a killed run left mutated
 
 A mutants file is JSON:
@@ -32,7 +33,12 @@ passes means no test catches that way of being wrong.
 
 A mutant that cannot be applied tested nothing, and is a failure of the run,
 not a result: its `find` is not in the file (the code moved on since the
-mutants file was written), or it replaces the text with itself.
+mutants file was written, or a formatter wrapped the line), or it replaces the
+text with itself, or it edits a compiled source (`.c`, `.cpp`, `.h`, `.hpp`
+and the like) and has no build, so its test would run what was built before
+the edit. Where the test command compiles the source itself, say so with
+`"compiled": false`, in the file or in the mutant. `--check` reports these and
+exits, before a long run finds them one build at a time.
 
 The run will not start on files with uncommitted changes (`--allow-dirty` lets
 it): with the work committed, `git diff` shows a mutant left behind, and
@@ -86,6 +92,7 @@ class Mutant:
     build: list[str] | None = None
     test: list[str] | None = None
     env: dict[str, str] | None = None
+    compiled: bool = True  # False: the test command compiles the file itself
 
 
 @dataclass
@@ -134,6 +141,7 @@ def load(path: Path) -> tuple[list[Mutant], list[str] | None, list[str]]:
                 build=m.get("build"),
                 test=m.get("test"),
                 env={**env, **(m.get("env") or {})} or None,
+                compiled=bool(m.get("compiled", data.get("compiled", True))),
             )
         )
     if not mutants:
@@ -145,11 +153,24 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def check_applicable(mutants: list[Mutant]) -> list[Outcome]:
+# Sources a build turns into what the test runs.
+COMPILED = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".pyx", ".pxd"}
+
+
+def check_applicable(mutants: list[Mutant], build: list[str] | None = None) -> list[Outcome]:
     """A mutant whose `find` does not occur its `count` times is not applied: the
-    file moved on, and replacing some other occurrence would test something else."""
+    file moved on, and replacing some other occurrence would test something else.
+    Nor is one that edits a compiled source with no build (its own or the
+    file's *build*): the test would run the binary built before the edit, and
+    "survived" or "killed" would say nothing about the mutant."""
     out = []
     for m in mutants:
+        if m.compiled and m.file.suffix.lower() in COMPILED and not (m.build if m.build is not None else build):
+            out.append(Outcome(m.name, "NOT APPLIED",
+                               f"{m.file} is compiled and there is no `build`: the test would run what was "
+                               "built before the edit (add a build, or \"compiled\": false where the test "
+                               "command compiles it)"))
+            continue
         if not m.file.is_file():
             out.append(Outcome(m.name, "NOT APPLIED", f"{m.file} does not exist"))
             continue
@@ -319,6 +340,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--log", type=Path, default=Path("mutants.log"))
     ap.add_argument("--timeout", type=float, default=1800, help="seconds for each build and test")
     ap.add_argument("--restore", action="store_true", help="restore files from .mutate-backup/ and exit")
+    ap.add_argument("--check", action="store_true",
+                    help="say which mutants would not apply and exit: no edit, no build, no test")
     ap.add_argument("--allow-dirty", action="store_true",
                     help="run even though a file to mutate has uncommitted changes")
     a = ap.parse_args(argv)
@@ -339,7 +362,13 @@ def main(argv: list[str] | None = None) -> int:
         mutants = [m for m in mutants if any(m.name.startswith(o) for o in a.only)]
         if not mutants:
             raise SystemExit("--only matches no mutant")
-    outcomes = check_applicable(mutants)
+    outcomes = check_applicable(mutants, build)
+    if a.check:
+        for o in outcomes:
+            print(o.line())
+        print(f"{len(mutants) - len(outcomes)} of {len(mutants)} mutants apply"
+              + ("" if outcomes else "; nothing was run"))
+        return 1 if outcomes else 0
     skip = {o.name for o in outcomes}
     files = sorted({m.file for m in mutants if m.file.is_file()})
     before = {f: digest(f) for f in files}

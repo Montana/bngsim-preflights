@@ -9,7 +9,8 @@ bngsim's maintainers re-run every claim a pull request makes. When they find a p
 
 | Script | What it does |
 |---|---|
-| [`prepr_check.py`](prepr_check.py) | The pre-PR gate: 60 checks of a branch, its tests, its evidence and its pull-request description. |
+| [`prepr_check.py`](prepr_check.py) | The pre-PR gate: 62 checks of a branch, its tests, its evidence and its pull-request description. |
+| [`stale_base.py`](stale_base.py) | Before a long run: has the base gained a commit that changes a file the branch changes, and do the two still merge? |
 | [`floor_for_branch.py`](floor_for_branch.py) | Reports which path-filtered CI workflows run a branch's new test files, and works out the old `PYTEST_COLLECTED_FLOOR` line. The sketch behind [#1757](https://github.com/lanl/bngsim/issues/1757). |
 
 Both are single files, standard library only. Run them from the root of a bngsim worktree.
@@ -95,6 +96,8 @@ Every check exists because the gap it looks for reached a pull request. Some wer
 | CI legs | `mir.yml` and the Windows workflows run fixed test lists on fixed paths, so a new test file can run on none of them | [#1629](https://github.com/lanl/bngsim/pull/1629) review; a draft for #1756 that misjudged which legs fire |
 | Linux run covers the touched tests | A Docker Linux run whose hand-picked test list leaves out a file that exercises the change. Reads `docker/run_linux.sh`, or the `junit.xml` a bngsim-docker run writes (the files that ran), from the evidence | [#1636](https://github.com/lanl/bngsim/issues/1636): the feature's own test file was left out, and failed only in the full suite |
 | New-test hygiene | A `subprocess` call with no timeout, which can hang a CI leg; an Antimony-only fixture; a literal `/dev/null` in C++ | Review findings |
+| An on/off comparison shows the new path ran | A new test file that switches a path off (`monkeypatch`, an environment variable) and asserts the two runs agree. Where the new path never engages, the two runs are one run, and the test passes whatever the change does. Listed for a look: some assertion must fail where the path is not taken | [#2369](https://github.com/lanl/bngsim/issues/2369): the test models fired too rarely for the skip to be taken, and 465 comparisons compared main with main |
+| A speedup is timed where it cannot pay | A description that says faster and names no timing of a case without the gain: short legs, a batch's rows, a model's first run, a sparse model | [#2369](https://github.com/lanl/bngsim/issues/2369): 14% faster on the issue's model, 1.8x slower in 500 `run_until` legs, found by review |
 | Built from this tree | A compiled core older than the C++ in the tree, so the tests ran the wrong code | Results from a stale build |
 | New tests fail before this change | The build the new tests are run on to see them fail (`--main-tree`): for a branch stacked on another open pull request, a build of that pull request's head, not main's, or a test can fail for what the one underneath fixes. **FAIL**; and that main's build is current main (WARN) | A fix credited to the wrong one of two stacked pull requests |
 | No stale xfail for the issue | A strict `xfail` that cites the issue the branch fixes: once the fix lands it passes, and a strict xfail that passes fails the suite (`--issue`). **FAIL** | [#841](https://github.com/lanl/bngsim/issues/841), [#1350](https://github.com/lanl/bngsim/issues/1350) |
@@ -261,6 +264,7 @@ A test that passes on the fix should fail on every way of getting it wrong. `mut
 ```bash
 python mutate.py mutants.json            # every mutant; one line each in mutants.log
 python mutate.py mutants.json --only M3  # just one
+python mutate.py mutants.json --check    # would every mutant apply? nothing is run
 python mutate.py --restore               # undo a run that was killed outright
 python mutate.py mutants.json --timeout 300   # seconds for each build and each test
 ```
@@ -301,6 +305,19 @@ A mutant is a deliberate bug, so the run is built not to leave one behind:
 - **Each build and test has a time limit** (`--timeout`, default 1800 s). A test that runs out is counted as killed, since a hang is a failure a test would show; the whole process group is ended, so a test runner's workers do not go on reading the mutated file.
 - **A cached `.pyc` of a mutant cannot pass for the original.** Python trusts a cache whose recorded source time, in whole seconds, and size match the source. A mutant the size of the original (`a - b` for `a + b`), compiled by a quick test and put back within the second, leaves exactly that: the source is right and Python goes on running the mutant. Each write therefore lands in a later second than the last, which also keeps a build tool's timestamps in order. The same holds for what a build writes: each build starts in a later second than the last one ended, so the original rebuilt after a mutant cannot leave output that passes for the mutant's.
 - **At the end it checks that every file is byte-for-byte what it was at the start.**
+
+A mutant that edits a compiled source (`.c`, `.cpp`, `.h`, `.hpp` and the like) needs a `build`, its own or the file's. Without one its test runs the binary built before the edit, and "survived" or "killed" says nothing about the mutant, so it is reported as not applied. Where the test command compiles the source itself, say so with `"compiled": false`. `--check` reports every mutant that would not apply (a `find` that a formatter has since wrapped, a compiled source with no build) and exits, before a run finds them one 90-second build at a time.
+
+## `stale_base.py`
+
+A full suite, a Linux run and a set of mutants take an hour or more, and their numbers are of the commit they ran on. Twice in one day the base gained commits during that hour ([#2511](https://github.com/lanl/bngsim/pull/2511) merged into files a branch was changing; 23 commits landed under another), and the suite was run again after the rebase. `stale_base.py` asks before the run, while a rebase is still cheap.
+
+```bash
+python stale_base.py --repo ~/src/bngsim              # against origin/main, fetched first
+python stale_base.py --repo ~/src/bngsim --no-fetch   # against the base as last fetched
+```
+
+It reports how many commits the branch is behind, the files both sides changed since they parted, and whether the two merge (`git merge-tree`, which writes nothing to the work tree or the index). Exit status 1 where the base changed a file the branch changes, or the two do not merge: rebase first. 0 where the branch is on the base, or behind it with nothing in common, in which case it says how far behind so the description can say which base the numbers are of. 2 where git could not answer.
 
 ## `linux_check.py`
 

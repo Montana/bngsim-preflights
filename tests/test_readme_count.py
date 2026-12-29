@@ -65,6 +65,8 @@ ROWS = {
     "CI legs table": "CI legs",
     "Linux run covers the touched tests": "Linux run covers the touched tests",
     "new-test and portability hygiene": "New-test hygiene",
+    "an on/off comparison shows the new path ran": "An on/off comparison shows the new path ran",
+    "a speedup is timed where it cannot pay": "A speedup is timed where it cannot pay",
     "built from this tree": "Built from this tree",
     "no stale xfail for the issue": "No stale xfail for the issue",
     "collected count in bounds": "Collected count in bounds",
